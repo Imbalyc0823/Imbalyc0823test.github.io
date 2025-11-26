@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 手势交互 - 3D 粒子引擎 V2</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: 'Segoe UI', Roboto, sans-serif; }
+        canvas { display: block; }
+        
+        /* UI 容器动画与样式 */
+        #ui-container {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            width: 280px;
+            padding: 20px;
+            background: rgba(20, 20, 30, 0.75);
+            backdrop-filter: blur(12px);
+            border-radius: 16px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: white;
+            user-select: none;
+            transition: opacity 0.4s cubic-bezier(0.4, 0, 0.2, 1), transform 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+            opacity: 1;
+            transform: translateX(0);
+            z-index: 10;
+        }
+
+        /* 隐藏状态 class */
+        #ui-container.hidden {
+            opacity: 0;
+            transform: translateX(-50px);
+            pointer-events: none;
+        }
+
+        h2 { margin: 0 0 15px 0; font-size: 18px; font-weight: 600; letter-spacing: 1px; display: flex; justify-content: space-between; align-items: center;}
+        
+        .control-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 8px; font-size: 12px; opacity: 0.7; text-transform: uppercase; letter-spacing: 0.5px;}
+        
+        /* 按钮网格 */
+        .shape-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        
+        button {
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            color: rgba(255, 255, 255, 0.8);
+            padding: 10px 12px;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.2s;
+            font-size: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+        }
+        button:hover { background: rgba(255, 255, 255, 0.2); color: white; }
+        button.active { background: #00d2ff; color: #000; border-color: #00d2ff; font-weight: bold; box-shadow: 0 0 15px rgba(0, 210, 255, 0.4);}
+
+        input[type="color"] {
+            width: 100%; height: 40px; border: none; border-radius: 8px; cursor: pointer; background: none;
+        }
+
+        /* 浮动功能按钮组 */
+        .floating-btns {
+            position: absolute;
+            bottom: 30px;
+            right: 30px;
+            display: flex;
+            gap: 15px;
+            z-index: 10;
+        }
+
+        .icon-btn {
+            width: 48px; height: 48px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: white;
+            font-size: 20px;
+            display: flex; align-items: center; justify-content: center;
+            backdrop-filter: blur(4px);
+            cursor: pointer;
+            transition: transform 0.2s, background 0.2s;
+        }
+        .icon-btn:hover { transform: scale(1.1); background: rgba(255, 255, 255, 0.2); }
+
+        /* 左上角 UI 开关按钮 */
+        #ui-toggle-btn {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 20; /* 必须比 ui-container 高，或者当 hidden 时可见 */
+            opacity: 0; /* 默认隐藏，当 UI 关闭时显示 */
+            pointer-events: none;
+            transition: opacity 0.3s;
+        }
+        #ui-toggle-btn.visible {
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        /* 关闭按钮 (在面板内) */
+        .close-panel-btn {
+            background: none; border: none; font-size: 16px; padding: 0; width: auto; color: rgba(255,255,255,0.5);
+        }
+        .close-panel-btn:hover { background: none; color: white; }
+
+        #webcam-video { display: none; }
+        
+        #loader {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: #00d2ff; font-size: 16px; letter-spacing: 2px; pointer-events: none;
+            text-shadow: 0 0 10px #00d2ff;
+        }
+        
+        /* 简单的手势提示 */
+        .guide-overlay {
+            position: absolute; bottom: 30px; left: 30px; color: rgba(255,255,255,0.5); font-size: 12px; pointer-events: none;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="loader">SYSTEM INITIALIZING...</div>
+
+    <button id="ui-toggle-btn" class="icon-btn">⚙️</button>
+
+    <div id="ui-container">
+        <h2>
+            CONTROLS 
+            <button class="close-panel-btn" id="hide-ui-btn">✕</button>
+        </h2>
+        
+        <div class="control-group">
+            <label>Geometry</label>
+            <div class="shape-grid">
+                <button class="shape-btn active" data-shape="heart">❤️ Heart</button>
+                <button class="shape-btn" data-shape="saturn">🪐 Saturn</button>
+                <button class="shape-btn" data-shape="flower">🌸 Flower</button>
+                <button class="shape-btn" data-shape="torus">🧘 Zen</button>
+                <button class="shape-btn" data-shape="dna">🧬 DNA</button>
+                <button class="shape-btn" data-shape="sphere">🔮 Sphere</button>
+		<button class="shape-btn" data-shape="brush">✒️ 笔</button>
+                <button class="shape-btn" data-shape="qrcode">📷 二维码</button>
+            </div>
+        </div>
+
+        <div class="control-group">
+            <label>Particle Color</label>
+            <input type="color" id="color-picker" value="#00d2ff">
+        </div>
+
+        <div class="control-group">
+            <label>Status</label>
+            <div id="status-text" style="font-size: 12px; color: #00d2ff;">Waiting for camera...</div>
+        </div>
+    </div>
+
+    <div class="floating-btns">
+        <button id="reset-cam-btn" class="icon-btn" title="Reset View">👁️</button>
+        <button id="fullscreen-btn" class="icon-btn" title="Fullscreen">⛶</button>
+    </div>
+    
+    <div class="guide-overlay">
+        ✋ 张合：缩放扩散 <br>
+        👋 移动：旋转视角
+    </div>
+
+    <video id="webcam-video" playsinline></video>
+
+<script>
+/**
+ * 1. THREE.JS 初始化
+ */
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x000000, 0.0025); // 稍微加重雾气，增强景深
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+camera.position.z = 30;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+// 粒子系统设置
+const particleCount = 50000; // 增加粒子数量
+const geometry = new THREE.BufferGeometry();
+const positions = new Float32Array(particleCount * 3);
+const targetPositions = new Float32Array(particleCount * 3);
+const initialPositions = new Float32Array(particleCount * 3); // 记录每个形状的原始目标，用于弹性计算
+// --- 核心数据: 二维码模式数组 ---
+// 1 = 黑色/粒子, 0 = 白色/空
+// 这是一个 21x21 V1-L 级别的 QR 码示例
+const QR_SIZE = 25; 
+const QR_PATTERN = [
+     [1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1],
+     [1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1],
+     [1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1],
+     [1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1],
+     [1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1],
+     [1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 1],
+     [1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1],
+     [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+     [1, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 0],
+     [1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 0, 1, 0],
+     [1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1],
+     [1, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0, 1],
+     [1, 1, 1, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1],
+     [1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0],
+     [1, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1],
+     [1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 1],
+     [1, 0, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 0, 0],
+     [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0],
+     [1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1],
+     [1, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1],
+     [1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0],
+     [1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1],
+     [1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 1],
+     [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 1],
+     [1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]
+];
+
+// 初始化随机位置
+for (let i = 0; i < particleCount * 3; i++) {
+    positions[i] = (Math.random() - 0.5) * 100;
+    targetPositions[i] = positions[i];
+}
+geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+const material = new THREE.PointsMaterial({
+    color: 0x00d2ff,
+    size: 0.25,
+    sizeAttenuation: true,
+    transparent: true,
+    opacity: 0.8,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false 
+});
+
+const particles = new THREE.Points(geometry, material);
+scene.add(particles);
+
+/**
+ * 2. 数学形状生成逻辑
+ */
+function getPointOnSphere() {
+    const u = Math.random();
+    const v = Math.random();
+    const theta = 2 * Math.PI * u;
+    const phi = Math.acos(2 * v - 1);
+    const r = 10;
+    return { x: r * Math.sin(phi) * Math.cos(theta), y: r * Math.sin(phi) * Math.sin(theta), z: r * Math.cos(phi) };
+}
+
+function generateShape(type) {
+    const tempPositions = [];
+    for (let i = 0; i < particleCount; i++) {
+        let x, y, z;
+        if (type === 'heart') {
+            const t = Math.random() * Math.PI * 2;
+            let hx = 16 * Math.pow(Math.sin(t), 3);
+            let hy = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+            x = hx * 0.5; y = hy * 0.5; z = (Math.random() - 0.5) * 5;
+        } else if (type === 'saturn') {
+            if (Math.random() < 0.6) {
+                const p = getPointOnSphere(); x = p.x * 0.6; y = p.y * 0.6; z = p.z * 0.6;
+            } else {
+                const angle = Math.random() * Math.PI * 2;
+                const r = 12 + Math.random() * 6;
+                x = Math.cos(angle) * r; z = Math.sin(angle) * r; y = (Math.random() - 0.5) * 0.5;
+                // 倾斜光环
+                let tx = x; x = tx * Math.cos(0.4) - y * Math.sin(0.4); y = tx * Math.sin(0.4) + y * Math.cos(0.4);
+            }
+        } else if (type === 'flower') {
+            const u = Math.random() * Math.PI * 2; const v = Math.random() * Math.PI;
+            const r = 10 * Math.cos(5 * u); 
+            x = r * Math.cos(u); y = (Math.random() - 0.5) * 5 + Math.sin(v)*2; z = r * Math.sin(u);
+        } else if (type === 'torus') {
+            const u = Math.random() * Math.PI * 2; const v = Math.random() * Math.PI * 2;
+            const R = 8; const r = 2.5;
+            x = (R + r * Math.cos(v)) * Math.cos(u); y = (R + r * Math.cos(v)) * Math.sin(u); z = r * Math.sin(v);
+        } else if (type === 'dna') {
+             // 双螺旋
+             const t = Math.random() * 20 * Math.PI;
+             const radius = 4;
+             // Strand 1
+             if (i % 2 === 0) {
+                 x = radius * Math.cos(t); y = (t - 10*Math.PI) * 0.5; z = radius * Math.sin(t);
+             } else {
+                 x = radius * Math.cos(t + Math.PI); y = (t - 10*Math.PI) * 0.5; z = radius * Math.sin(t + Math.PI);
+             }
+        } else if (type === 'brush') {
+        // --- 模型分配：80% 粒子给宣纸，20% 粒子给毛笔 ---
+        const PAPER_COUNT = Math.floor(particleCount * 0.8); 
+        
+        if (i < PAPER_COUNT) {
+            // --- 宣纸 (Rice Paper / Xuan Zhi) 逻辑 ---
+            const paperSize = 35; // 平面尺寸
+            const waveFrequency = 0.25;
+            
+            // X 和 Z 轴定义了平面
+            x = (Math.random() - 0.5) * paperSize;
+            z = (Math.random() - 0.5) * paperSize;
+            
+            // Y 轴（垂直轴）定义了起伏和厚度
+            // 使用 Math.sin/cos 创建轻微的波浪效果，模拟宣纸的柔软和褶皱
+            const waveHeight = 1.0;
+            y = Math.sin(x * waveFrequency + z * waveFrequency) * waveHeight;
+            
+        } else {
+            // --- 毛笔 (Chinese Brush / Mao Bi) 逻辑 ---
+            const height = 18;
+            const baseRadius = 2.0;
+            
+            // Y 是高度 (垂直于宣纸平面)
+            const brushY = Math.random() * height; 
+            
+            // 锥度 (Tapering): 半径随高度增加而减小
+            // (1 - brushY / height) 从 1 变到 0，模拟笔尖变细
+            const taperFactor = 0.5; // 基础形状因子
+            const currentRadius = baseRadius * (1 - brushY / height) * taperFactor; 
+            
+            // 使用圆柱坐标系
+            const angle = Math.random() * Math.PI * 2;
+            
+            // 转换为笛卡尔坐标，并将其定位在宣纸的中心上方
+            x = currentRadius * Math.cos(angle);
+            z = currentRadius * Math.sin(angle);
+            
+            // 将毛笔粒子整体抬高，使其“站”在宣纸平面上
+            y = brushY + 1.0; 
+            
+            // 可以给笔尖附近加一点随机偏移，模拟笔毛松散
+            if (brushY > height * 0.7) {
+                 x += (Math.random() - 0.5) * 0.2;
+                 z += (Math.random() - 0.5) * 0.2;
+            }
+        }
+    }else if (type === 'qrcode') {
+        const SCALE = 1.0;          // 整体缩放系数
+        const PARTICLE_PER_CELL = 120; // 每个黑色单元格应包含的粒子数（密度）
+        const TOTAL_BLACK_CELLS = 400; // 必须手动计算 QR_PATTERN 中 1 的总数 (本例中为 166)
+        
+        // --- 将 i 映射到一个 QR 单元格 ---
+        // 确保粒子均匀分布在所有黑色单元格中
+        const targetCellIndex = Math.floor(i / PARTICLE_PER_CELL);
+
+        if (i < PARTICLE_PER_CELL * TOTAL_BLACK_CELLS) {
+            // 通过查找第 N 个 '1' 单元格的坐标
+            let cellX = -1, cellY = -1;
+            let count = 0;
+            let found = false;
+
+            // 效率较低，但结构清晰：找到第 targetCellIndex 个 '1' 单元格
+            for (let r = 0; r < QR_SIZE; r++) {
+                for (let c = 0; c < QR_SIZE; c++) {
+                    if (QR_PATTERN[r][c] === 1) {
+                        if (count === targetCellIndex) {
+                            cellX = c;
+                            cellY = r;
+                            found = true;
+                            break;
+                        }
+                        count++;
+                    }
+                }
+                if (found) break;
+            }
+
+            if (found) {
+                // 粒子位置 = 单元格中心 + 随机偏移 (模拟密度)
+                x = (cellX - QR_SIZE / 2) * SCALE + (Math.random() - 0.5) * SCALE * 0.9;
+                y = (QR_SIZE / 2 - cellY) * SCALE + (Math.random() - 0.5) * SCALE * 0.9;
+                
+                // Z 轴为近似平面，略微随机化
+                z = (Math.random() - 0.5) * 0.5;
+            } else {
+                // 如果粒子数量超出了黑色单元格能承载的上限，将其放置在中心
+                x = y = z = 0;
+            }
+        } else {
+             // 剩余的粒子（白色区域的）全部移到中心，或者直接跳过（不占用位置）
+             x = y = z = 0;
+        }
+    }else {
+            const p = getPointOnSphere(); x = p.x; y = p.y; z = p.z;
+        }
+        tempPositions.push(x, y, z);
+    }
+    for (let i = 0; i < particleCount * 3; i++) {
+        targetPositions[i] = tempPositions[i];
+        initialPositions[i] = tempPositions[i];
+    }
+}
+generateShape('heart');
+
+/**
+ * 3. UI 交互与开关逻辑
+ */
+const uiContainer = document.getElementById('ui-container');
+const hideUiBtn = document.getElementById('hide-ui-btn');
+const uiToggleBtn = document.getElementById('ui-toggle-btn');
+const shapeBtns = document.querySelectorAll('.shape-btn');
+
+// 切换形状
+shapeBtns.forEach(btn => {
+    btn.addEventListener('click', (e) => {
+        shapeBtns.forEach(b => b.classList.remove('active'));
+        // 处理点击内部元素的事件冒泡
+        const target = e.target.closest('button'); 
+        target.classList.add('active');
+        generateShape(target.getAttribute('data-shape'));
+    });
+});
+
+// 颜色选择
+document.getElementById('color-picker').addEventListener('input', (e) => {
+    material.color.set(e.target.value);
+});
+
+// 全屏
+document.getElementById('fullscreen-btn').addEventListener('click', () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+    else document.exitFullscreen();
+});
+
+// 视角复位
+document.getElementById('reset-cam-btn').addEventListener('click', () => {
+    targetRotX = 0; targetRotY = 0;
+});
+
+// === UI 开关逻辑 ===
+function toggleUI(show) {
+    if (show) {
+        uiContainer.classList.remove('hidden');
+        uiToggleBtn.classList.remove('visible');
+    } else {
+        uiContainer.classList.add('hidden');
+        uiToggleBtn.classList.add('visible');
+    }
+}
+
+hideUiBtn.addEventListener('click', () => toggleUI(false));
+uiToggleBtn.addEventListener('click', () => toggleUI(true));
+
+
+/**
+ * 4. AI 视觉 (MediaPipe Hands)
+ */
+const videoElement = document.getElementById('webcam-video');
+const statusText = document.getElementById('status-text');
+
+// 状态变量
+let handDetected = false;
+let handOpenness = 0;       // 0(闭) ~ 1(张)
+let handScaleFactor = 1.0;
+let handX = 0.5;            // 手在屏幕的 X 位置 (0.0 - 1.0)
+let handY = 0.5;            // 手在屏幕的 Y 位置 (0.0 - 1.0)
+
+// 旋转目标变量
+let targetRotX = 0;
+let targetRotY = 0;
+// 鼠标备用变量
+let mouseX = 0, mouseY = 0;
+
+function onResults(results) {
+    document.getElementById('loader').style.display = 'none';
+
+    if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        handDetected = true;
+        const landmarks = results.multiHandLandmarks[0];
+        
+        // --- 计算张合 (扩散) ---
+        const thumbTip = landmarks[4];
+        const pinkyTip = landmarks[20];
+        const distance = Math.sqrt(
+            Math.pow(thumbTip.x - pinkyTip.x, 2) +
+            Math.pow(thumbTip.y - pinkyTip.y, 2)
+        );
+        // 映射距离到 0-1
+        let open = (distance - 0.05) * 4; 
+        handOpenness = Math.max(0, Math.min(1, open));
+
+        // --- 计算位置 (旋转) ---
+        // 使用中指指根(9)作为手的中心点比较稳定
+        // MediaPipe x坐标是归一化的 0(左)-1(右)
+        const handCenter = landmarks[9];
+        
+        // 这里需要注意：前置摄像头通常是镜像的，或者我们希望它是镜像的
+        // 为了直观：手往右(屏幕右边)，物体往右转
+        handX = handCenter.x; 
+        handY = handCenter.y;
+
+        // 将 0..1 映射到旋转角度 -1.5 .. 1.5 弧度 (约 +/- 90度)
+        // (handX - 0.5) * Math.PI
+        targetRotY = (handX - 0.5) * -6; 
+        targetRotX = (handY - 0.5) * 6; 
+
+        // 缩放因子
+        const targetScale = 0.5 + (handOpenness * 2.0);
+        handScaleFactor += (targetScale - handScaleFactor) * 0.1;
+
+        statusText.innerText = "LINKED: Hand Control Active";
+        statusText.style.color = "#00d2ff";
+        statusText.style.textShadow = "0 0 5px #00d2ff";
+
+    } else {
+        handDetected = false;
+        statusText.innerText = "SCANNING: No Hand Detected";
+        statusText.style.color = "#666";
+        statusText.style.textShadow = "none";
+        
+        // 手消失时，缓缓恢复缩放和旋转
+        handScaleFactor += (1.0 - handScaleFactor) * 0.05;
+        handOpenness += (0 - handOpenness) * 0.05;
+        
+        // 如果没有手，可以使用鼠标位置
+        targetRotY = mouseX * 2;
+        targetRotX = mouseY * 2;
+    }
+}
+
+const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+hands.setOptions({
+    maxNumHands: 1,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.5,
+    minTrackingConfidence: 0.5
+});
+hands.onResults(onResults);
+
+const cameraUtils = new Camera(videoElement, {
+    onFrame: async () => await hands.send({image: videoElement}),
+    width: 640, height: 480
+});
+cameraUtils.start();
+
+// 鼠标监听（作为备用输入）
+document.addEventListener('mousemove', (e) => {
+    if (!handDetected) {
+        mouseX = (e.clientX / window.innerWidth) * 2 - 1;
+        mouseY = (e.clientY / window.innerHeight) * 2 - 1;
+    }
+});
+
+/**
+ * 5. 渲染循环
+ */
+const clock = new THREE.Clock();
+
+function animate() {
+    requestAnimationFrame(animate);
+    
+    const time = clock.getElapsedTime();
+    const positionsAttr = geometry.attributes.position;
+    const currentPositions = positionsAttr.array;
+
+    // --- 旋转控制 ---
+    const responsiveness = 0.1;
+    // 使用 Lerp 平滑过渡到目标旋转角度
+    particles.rotation.y += (targetRotY - particles.rotation.y) * responsiveness;
+    particles.rotation.x += (targetRotX - particles.rotation.x) * responsiveness;
+    
+    // 加上一点点自转，保持画面生动
+    if (!handDetected) {
+        particles.rotation.y += 0.001; 
+    }
+
+    // --- 粒子位置更新 ---
+    for (let i = 0; i < particleCount; i++) {
+        const i3 = i * 3;
+        
+        // 1. 形态插值 (Morphing)
+        const tx = targetPositions[i3];
+        const ty = targetPositions[i3 + 1];
+        const tz = targetPositions[i3 + 2];
+
+        // 基础位置逼近
+        currentPositions[i3] += (tx - currentPositions[i3]) * 0.04;
+        currentPositions[i3 + 1] += (ty - currentPositions[i3 + 1]) * 0.04;
+        currentPositions[i3 + 2] += (tz - currentPositions[i3 + 2]) * 0.04;
+
+        // 2. 动态扰动 (呼吸感)
+        // 即使不动，粒子也会微微浮动
+        const offset = Math.sin(time * 2 + positions[i3] * 0.1) * 0.05;
+        
+        // 3. 手势交互 (扩散 Explosion)
+        // 计算从中心(0,0,0)向外的向量
+        // 为了更好的效果，我们基于当前形状的原始位置计算扩散方向
+        const ix = initialPositions[i3];
+        const iy = initialPositions[i3+1];
+        const iz = initialPositions[i3+2];
+        
+        if (handOpenness > 0.01) {
+            // 扩散力度
+            const explosionForce = handOpenness * 3.0; // 扩散倍率
+            const noise = Math.random() * 0.5; // 随机噪点，让扩散不那么死板
+            
+            // 在基础形状上叠加偏移
+            currentPositions[i3] += ix * explosionForce * (1 + noise) * 0.05;
+            currentPositions[i3+1] += iy * explosionForce * (1 + noise) * 0.05;
+            currentPositions[i3+2] += iz * explosionForce * (1 + noise) * 0.05;
+        }
+        
+        // 叠加微小的呼吸浮动
+        currentPositions[i3] += offset;
+    }
+
+    // 全局缩放
+    particles.scale.setScalar(handScaleFactor);
+    
+    positionsAttr.needsUpdate = true;
+    renderer.render(scene, camera);
+}
+
+// 窗口大小调整
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+animate();
+</script>
+</body>
+</html>
